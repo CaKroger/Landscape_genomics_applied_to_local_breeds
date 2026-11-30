@@ -1,0 +1,73 @@
+library(readxl)
+library(dartR)
+library(ggtree)
+library(geosphere)
+library(vegan)
+library(plotly)
+library(writexl)
+library(FactoMineR)
+library(factoextra)
+library(corrplot)
+library(ggrepel)
+library(raster)
+library(terra)
+library(lfmm)
+library(qvalue)
+library(ggvenn)
+library(LEA)
+library(tess3r)
+library(genio)
+library(writexl)
+library(paletteer)
+library(reshape2)
+library(ggplot2)
+library(gradientForest)
+library(tibble)
+
+# Load environmental data
+
+
+DatasetB <- data.table::fread("/travail/akroger/DatasetB.lfmm_imputed.lfmm")
+SNP <- read.delim("/travail/akroger/DatasetB.bim", header = F)
+Fam <- read_fam("/travail/akroger/DatasetB.fam")
+
+load("/travail/akroger/RDA_Object_K18.Rdata") #this is an RDA object from the pRDA analysis 
+
+Y_corr_standardise <- ordiYbar(RDA1, model = "partial") * sqrt(nrow(DatasetB) - 1)
+dimnames(Y_corr_standardise) <- dimnames(DatasetB)
+rownames(Y_corr_standardise) <- Fam$id
+#Then the values are scaled, if we want to unscale we need to multiply each SNP value by its standard deviation (not necessary) as this (with Y the original SNP matrix) :
+sd_SNP <- apply(DatasetB, 2, sd)
+
+Y_corr_original <- sweep(
+  Y_corr_standardise,
+  MARGIN = 2,
+  STATS = sd_SNP,
+  FUN = "*"
+)
+
+dimnames(Y_corr_original) <- dimnames(DatasetB)
+rownames(Y_corr_original) <- Fam$id
+#OPTIONAL
+
+#For X, we can do that way by extracting the values from the RDA :
+  
+mm <- model.matrix(RDA1)
+
+#Then
+X_corr <- qr.resid(
+  qr(mm$Conditions),
+  mm$Constraints
+)
+
+dimnames(X_corr) <- dimnames(mm$Constraints)
+rownames(X_corr) <- Fam$id
+
+identical(Data$id,Fam$id)
+
+Y_corr_original <- as.data.frame(Y_corr_original)
+X_corr <- as.data.frame(X_corr)
+
+gf <- gradientForest(cbind(X_corr, Y_corr_original), predictor.vars=colnames(X_corr), response.vars=colnames(Y_corr_original),check.names=FALSE, ntree=500, trace=T, corr.threshold=0.50,compact = TRUE)
+
+save.image(file = "/travail/akroger/GF/GF_PCA_25x25_30s_500_PopStruct.RData")
