@@ -1,0 +1,935 @@
+library(readxl)
+library(dartR)
+library(ggtree)
+library(geosphere)
+library(vegan)
+library(plotly)
+library(pophelper)
+library(future)
+library(writexl)
+library(FactoMineR)
+library(factoextra)
+library(corrplot)
+library(ggrepel)
+library(raster)
+library(terra)
+library(lfmm)
+library(qvalue)
+library(ggvenn)
+library(LEA)
+library(tess3r)
+library(genio)
+library(algatr)
+library(rworldmap)
+library(ggtree)
+library(writexl)
+library(paletteer)
+library(reshape2)
+library(ggplot2)
+library(rworldmap)
+library(geodist)
+library(tess3r)
+library(gradientForest)
+library(tibble)
+
+
+
+## Population Structure {.tabset .tabset-pills}
+### PCA 
+
+```{r}
+system(command= "plink --bfile DatasetB_ld --pca --allow-extra-chr --chr-set 28 --out PCA_ld") 
+
+eiganval <- read.delim("PCA_ld.eigenval", header = F) #plink.eigenvec
+eiganval<- tibble::rownames_to_column(eiganval, "PCA")
+
+eiganval <- filter(eiganval, as.numeric(PCA) <= 8)
+
+ggplot(eiganval,aes(as.numeric(PCA),V1))+
+  geom_point(colour = "blue", size = 2)+
+  xlab("PCA Axis")+
+  ylab("Eiganvalue")+
+  theme(panel.background = element_rect(fill = "white", colour = "black"),
+        panel.grid.major = element_blank(),
+        panel.grid.minor = element_blank())
+
+ggsave("PCA_ld.eigenval.jpeg", dpi = 300, width = 5, height = 7, units = "in")
+
+#####
+
+# Read PLINK eigenvalues
+eigenval <- read.delim(
+  "PCA_ld.eigenval",
+  header = FALSE
+)
+
+# Rename column
+colnames(eigenval) <- "Eigenvalue"
+
+# Add PCA index
+eigenval$PCA <- 1:nrow(eigenval)
+
+# Calculate proportion of variance explained
+eigenval$PropVar <- eigenval$Eigenvalue / sum(eigenval$Eigenvalue)
+
+# Calculate cumulative explained variance
+eigenval$CumVar <- cumsum(eigenval$PropVar)
+
+eigenval
+
+ggplot(eigenval %>% dplyr::slice(1:10), aes(x = as.factor(PCA), y = PropVar, fill = "#CE724D")) +
+  geom_col() +
+  geom_text(
+    aes(label = round(PropVar, 2)),
+    vjust = -0.3,           # moves label above the bar
+    size = 3
+  ) +
+  labs(
+    x = " \n Principal Component",
+    y = "Proportion of Variance Explained \n ",
+  ) +
+  theme_minimal()+ 
+  theme(legend.position="none") +
+  ylim(0, max(eigenval$PropVar) * 1.1)  # add headroom for labels
+
+ggsave("PCA_ld_ProportionVarianceExplained_PCA_LD.jpeg", dpi = 300, width = 5, height = 5)
+
+eiganvec <- read.delim("PCA_ld.eigenvec", header = F, sep = " ")
+
+ggplot(eiganvec, aes(V3, V4, color = V1)) +
+  geom_point(size = 1) +
+  xlab("PCA1") +
+  ylab("PCA2")+
+  theme(
+    panel.background = element_rect(fill = "white", colour = "black"),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank()
+  )
+
+ggsave("PCA_ld.eigenvec_1vs2_Family_LD.jpeg", dpi = 300, width = 5, height = 5)
+
+ggplot(eiganvec, aes(V5, V6, color = V1)) +
+  geom_point(size = 1) +
+  xlab("PCA1") +
+  ylab("PCA2")+
+  theme(
+    panel.background = element_rect(fill = "white", colour = "black"),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank()
+  )
+
+ggsave("PCA_ld.eigenvec_3vs4_Family_LD.jpeg", dpi = 300, width = 5, height = 5)
+
+plot_ly(data = eiganvec, x = eiganvec$V5, y = eiganvec$V6, color = eiganvec$V1)
+
+```
+
+```{r}
+eiganvec <- read.delim("PCA_ld.eigenvec", header = F, sep = " ")
+
+project = load.snmfProject("DatasetB_ld.snmfProject") 
+
+# Cross-entropy for this K
+  ce <- cross.entropy(project, K = 2)
+  
+  # Best run
+  best <- which.min(ce)
+  
+  # Extract Q matrix
+  Q.matrix <- as.qmatrix(
+    Q(project, K = 2, run = best)
+  )
+  
+  # Convert tess3Q object to data.frame
+  Q <- as.data.frame(unclass(Q.matrix))
+
+
+Fam <- read_fam("DatasetB_ld.fam")[,c(1:2)]
+
+K2 <- Q
+K2$fam <- Fam$fam
+K2$id <- Fam$id
+
+# Compute mean of V1 per breed
+K2_mean <- K2 %>%
+  group_by(fam) %>%
+  summarize(mean_cluster1 = mean(V1, na.rm = TRUE))
+
+
+colnames(eiganvec)[1] <- 'fam'
+colnames(eiganvec)[2] <- 'id'
+
+eiganvec <- left_join(eiganvec,K2, by = "id")
+
+eiganvec <- eiganvec%>%
+mutate(mean_cluster1 = case_when(fam == "NOR" ~ 0.065,
+                                 TRUE ~ mean_cluster1)
+  )
+
+
+pc1_var <- round(eigenval$PropVar[1] * 100, 2)
+pc2_var <- round(eigenval$PropVar[2] * 100, 2)
+
+ggplot(eiganvec, aes(V3, V4, color = V1)) +
+  geom_point(size = 1) +
+  xlab(paste0("PCA1 (", pc1_var, "%)")) +
+  ylab(paste0("PCA2 (", pc2_var, "%)")) +
+  scale_color_gradient(
+    low = "purple2",
+    high = "green2"
+  ) +
+  theme(
+    panel.background = element_rect(fill = "white", colour = "black"),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank()
+  )+ 
+  theme(legend.position="none") 
+
+
+ggsave("PCA_ld.eigenvec_1vs2_LD_manuscript.jpeg", dpi = 300, units = "in", width = 6, height = 3)
+
+```
+
+
+### SNMF Analysis 
+
+
+```{r}
+project = load.snmfProject("DatasetB_ld.snmfProject") 
+
+jpeg("CrossValidationCurve.jpeg", width = 2000, height = 2000, res = 300)
+
+plot(project, cex = 1.2, col = "lightblue", pch = 19)
+dev.off()
+
+```
+
+
+
+```{r}
+# ---------------------------------------------------------
+# Population structure plots: K = 2 to K = 30
+# ---------------------------------------------------------
+
+# Read group labels once
+grplab <- read_fam(
+  "DatasetB_ld.fam"
+)[, 1]
+
+# Output directory
+outdir <- "SNMF"
+
+# Create output directory if necessary
+dir.create(outdir, recursive = TRUE, showWarnings = FALSE)
+
+
+for (K in 2:30) {
+  
+  cat("Processing K =", K, "\n")
+  
+  # Cross-entropy for this K
+  ce <- cross.entropy(project, K = K)
+  
+  # Best run
+  best <- which.min(ce)
+  
+  # Extract Q matrix
+  Q.matrix <- as.qmatrix(
+    Q(project, K = K, run = best)
+  )
+  
+  # Convert tess3Q object to data.frame
+  Q <- as.data.frame(unclass(Q.matrix))
+  
+  # Check that number of individuals matches
+  if (nrow(Q) != nrow(grplab)) {
+    stop(
+      paste0(
+        "K = ", K,
+        ": number of individuals in Q (", nrow(Q),
+        ") does not match number of group labels (", length(grplab), ")"
+      )
+    )
+  }
+  
+  # Create Q list
+  qsel <- list(Q)
+  names(qsel) <- paste0("K", K)
+  
+  # Plot and export
+  plotQ(
+    qsel,
+    showindlab = FALSE,
+    sppos = "left",
+    grpmean = FALSE,
+    ordergrp = FALSE,
+    grplab = grplab,
+    grplabangle = -90,
+    showlegend = FALSE,
+    dpi = 300,
+    linesize = 0.5,
+    grplabspacer = 0,
+    grplabsize = 2,
+    grplabheight = 2,
+    grplabface = "bold",
+    height = 5,
+    returnplot = TRUE,
+    exportpath = outdir
+  )
+}
+```
+
+```{r}
+project = load.snmfProject("DatasetB_ld.snmfProject") 
+
+# Cross-entropy for this K
+  ce <- cross.entropy(project, K = 2)
+  
+  # Best run
+  best <- which.min(ce)
+  
+  # Extract Q matrix
+  Q.matrix <- as.qmatrix(
+    Q(project, K = 2, run = best)
+  )
+  
+  # Convert tess3Q object to data.frame
+  Q <- as.data.frame(unclass(Q.matrix))
+
+qsel <- list(Q)
+names(qsel) <- "K2"
+
+grplab <- read_fam(
+  "DatasetB_ld.fam"
+)[,1]
+
+df <- Q
+df$Breed <- grplab
+
+# Compute mean of V1 per breed
+df_mean <- df %>%
+  group_by(Breed) %>%
+  summarize(meanV1 = mean(V1, na.rm = TRUE))
+
+# Order breeds by descending mean
+breed_order <- df_mean %>%
+  arrange(desc(meanV1)) %>%
+  pull(Breed)
+
+# create ordering index
+order_idx <- unlist(lapply(breed_order$fam, function(b) which(grplab$fam == b)))
+
+# reorder Q and grplab
+Q_ordered <- Q[order_idx, ]
+grplab_ordered <- as.data.frame(grplab$fam[order_idx])
+
+# Wrap in list for plotQ
+qsel_ordered <- list(Q_ordered)
+names(qsel_ordered) <- "K2"
+qso <- as.data.frame(qsel_ordered$K2)
+
+plotQ(
+  qsel_ordered,
+  clustercol = c("#77DD77", "#CBAACB"),
+  showindlab = FALSE,
+  sppos = "left",
+  grpmean = FALSE,
+  ordergrp = FALSE,
+  grplab = grplab_ordered,   # just reordered vector, not a factor
+  grplabangle = -90,
+  showlegend = FALSE,
+  dpi = 300,
+  linesize = 0.5,
+  grplabspacer = 0,
+  grplabsize = 2,
+  grplabheight = 2,
+  grplabface = "bold",
+  height = 2,
+  returnplot = TRUE,
+  exportpath = ""
+)
+
+```
+
+### Pairwise Fst
+
+This function calculates pairwise Fst values along with confidence intervals and p-values between populations according to the method proposed by Wright(1949) and updated by Weir and Cockerham (1984).
+
+```{r}
+system(command= "plink --bfileDatasetB_ld --recode A --allow-extra-chr --chr-set 28 --out DatasetB_ld")
+```
+
+
+```{r, Create.genlight, eval = T}
+#https://green-striped-gecko.github.io/dartR/reference/index.html
+genlight <- read.PLINK("DatasetB_ld.raw")
+gl <- gl.compliance.check(genlight)
+```
+
+```{r, DartR.Fst, eval = T}
+fst <- gl.fst.pop(gl, nboots = 100, percent = 95, nclusters = 5, verbose = NULL)
+```
+
+#### Fst Correlation 
+
+```{r, eval = T}
+
+# Open PNG device
+png("DatasetB_fst_corrplot_LD.png", width = 2000, height = 2000, res = 300)  # high-res
+
+# Optional: smaller margins so boxes are bigger
+par(mar = c(2, 2, 2, 2))
+
+# Create the corrplot
+corrplot(
+  fst$Fsts,
+  is.corr = FALSE,
+  type = "lower",       
+  diag = FALSE,         
+  method = "color",
+  tl.col = "black",     
+  tl.cex = 0.5,
+  number.cex = 1.2,     
+  col = colorRampPalette(c("blue", "white", "red"))(200)
+)
+
+# Close the device and save
+dev.off()
+
+knitr::include_graphics("DatasetB_fst_corrplot_LD.png")
+
+
+FST <- as.data.frame(fst$Fst)
+FST <-rownames_to_column(FST, var = "ID")
+write_xlsx(FST,"DatasetB_fst_LD.xlsx")
+
+
+```
+
+
+```{r}
+dim(fst$Fst)
+tree1 <- ape::nj(as.dist(fst$Fsts))
+tree1
+
+project = load.snmfProject("DatasetB_ld.snmfProject") 
+
+# Cross-entropy for this K
+  ce <- cross.entropy(project, K = 2)
+  
+  # Best run
+  best <- which.min(ce)
+  
+  # Extract Q matrix
+  Q.matrix <- as.qmatrix(
+    Q(project, K = 2, run = best)
+  )
+  
+  # Convert tess3Q object to data.frame
+  Q <- as.data.frame(unclass(Q.matrix))
+
+
+Fam <- read_fam("DatasetB_ld.fam")[,c(1:2)]
+
+K2 <- Q
+K2$fam <- Fam$fam
+
+# Compute mean of V1 per breed
+K2_mean <- K2 %>%
+  group_by(fam) %>%
+  summarize(mean_cluster1 = mean(V1, na.rm = TRUE))
+
+K2_mean <- K2_mean%>%
+mutate(mean_cluster1 = case_when(fam == "NOR" ~ 0.04,
+                                 TRUE ~ mean_cluster1)
+  )
+
+ggtree(tree1, layout = "fan") %<+% K2_mean +
+  geom_tiplab(aes(color = mean_cluster1), fontface = "bold") +
+  scale_color_gradient(
+    low = "purple2",   # low mean → green
+    high = "green2"   # high mean → purple
+  ) +
+  theme(legend.position = "none")
+
+ggsave("DatasetB_fst_LD_Manuscript.png",
+       units = "in",
+       dpi = 300)
+
+
+```
+
+
+
+#### Isolation by Distance 
+
+```{r}
+
+Climate <- read_xlsx(
+  "Random_Environment_25x25_25unique_perFam_30sec.xlsx"
+)
+
+# One coordinate per family/population
+Climate <- distinct(Climate, fam, .keep_all = TRUE)
+
+
+# ============================================================
+# 1. FST MATRIX
+# ============================================================
+
+fst_mat <- fst$Fsts
+
+# Make symmetric
+fst_full <- fst_mat
+fst_full[upper.tri(fst_full)] <- t(fst_full)[upper.tri(fst_full)]
+
+# Diagonal = 0
+diag(fst_full) <- 0
+
+# Clean FST
+fst_full[fst_full < 0] <- 0
+fst_full[fst_full >= 1] <- NA
+
+
+# ============================================================
+# 2. MATCH CLIMATE DATA TO FST POPULATIONS
+# ============================================================
+
+fst_ids <- rownames(fst_full)
+
+# Keep only populations present in FST
+coord_labeled <- Climate %>%
+  filter(fam %in% fst_ids) %>%
+  dplyr::select(fam, PopulationLongitude, PopulationLatitude) %>%
+  distinct(fam, .keep_all = TRUE)
+
+# Check whether any FST populations are missing coordinates
+missing <- setdiff(fst_ids, coord_labeled$fam)
+
+if (length(missing) > 0) {
+  stop(
+    "These FST populations have no coordinates: ",
+    paste(missing, collapse = ", ")
+  )
+}
+
+# Put coordinates in EXACTLY the same order as FST
+coord_labeled <- coord_labeled[
+  match(fst_ids, coord_labeled$fam),
+]
+
+# Verify ordering
+stopifnot(identical(fst_ids, coord_labeled$fam))
+
+
+# ============================================================
+# 3. COORDINATES
+# ============================================================
+
+coord_mat <- as.matrix(
+  coord_labeled[, c(
+    "PopulationLongitude",
+    "PopulationLatitude"
+  )]
+)
+
+colnames(coord_mat)[1] <- "longitude"
+colnames(coord_mat)[2] <- "latitude"
+
+rownames(coord_mat) <- coord_labeled$fam
+
+
+# ============================================================
+# 4. FST DISTANCE
+# ============================================================
+
+fst_transformed <- fst_full / (1 - fst_full)
+
+diag(fst_transformed) <- 0
+
+dist_fst <- as.dist(fst_transformed)
+
+# Explicitly give the dist object the FST population labels
+attr(dist_fst, "Labels") <- fst_ids
+
+
+# ============================================================
+# 5. GEOGRAPHIC DISTANCE
+# ============================================================
+
+dist_coord_mat <- geodist(
+  coord_mat,
+  measure = "geodesic"
+)
+
+# meters → km
+dist_coord_km <- as.dist(dist_coord_mat / 1000)
+
+attr(dist_coord_km, "Labels") <- fst_ids
+
+
+# ============================================================
+# 6. LOG GEOGRAPHIC DISTANCE
+# ============================================================
+
+dist_coord_log <- log(dist_coord_km)
+
+attr(dist_coord_log, "Labels") <- fst_ids
+
+
+# ============================================================
+# 7. CHECK EVERYTHING BEFORE MANTEL
+# ============================================================
+
+cat("FST populations:", attr(dist_fst, "Size"), "\n")
+cat("Coordinate populations:", attr(dist_coord_log, "Size"), "\n")
+
+cat(
+  "Same population order:",
+  identical(
+    attr(dist_fst, "Labels"),
+    attr(dist_coord_log, "Labels")
+  ),
+  "\n"
+)
+
+cat(
+  "Same labels:",
+  paste(attr(dist_fst, "Labels"), collapse = ", ") ==
+    paste(attr(dist_coord_log, "Labels"), collapse = ", "),
+  "\n"
+)
+
+
+# ============================================================
+# 8. MANTEL TEST
+# ============================================================
+
+mantel_res <- mantel.rtest(
+  dist_fst,
+  dist_coord_log,
+  nrepet = 9999
+)
+
+print(mantel_res)
+
+# ============================================================
+# 9. Prepare data for plotting
+# ============================================================
+
+# Extract pairwise values from dist objects
+geo_dist <- as.vector(dist_coord_km)
+gen_dist <- as.vector(dist_fst)
+
+# Convert both dist objects to matrices
+fst_mat_dist <- as.matrix(dist_fst)
+geo_mat_dist <- as.matrix(dist_coord_log)
+
+# Get the upper triangle (each pair only once)
+idx <- upper.tri(fst_mat_dist)
+
+comparison_df <- data.frame(
+  Population1 = rownames(fst_mat_dist)[row(fst_mat_dist)[idx]],
+  Population2 = colnames(fst_mat_dist)[col(fst_mat_dist)[idx]],
+  FST = fst_mat_dist[idx],
+  GeographicDistance_log = geo_mat_dist[idx]
+)
+
+
+# 9. Fit linear model for visualization
+
+
+model <- lm(gen_dist ~ log(geo_dist))
+r2 <- summary(model)$r.squared
+
+
+# 10. Create publication-quality plot
+
+
+p <- ggplot() +
+  geom_point(aes(x = log(geo_dist), y = gen_dist), alpha = 0.6) +
+  geom_smooth(aes(x = log(geo_dist), y = gen_dist),
+              method = "lm", se = TRUE) +
+  annotate("text",
+           x = Inf, y = Inf,
+           label = paste0(
+             "Mantel r = ", round(mantel_res$obs, 3),
+             "\nP = ", mantel_res$pvalue
+           ),
+           hjust = 1.1, vjust = 1.5) +
+  labs(
+    x = "log(Geographic distance, km)",
+    y = "FST / (1 − FST)"
+  ) +
+  theme_bw()
+
+# Display plot
+print(p)
+
+
+# 11. Save high-resolution figure
+
+
+ggsave(
+  filename = "DatasetB_fst_LD_MantelTest.jpeg",
+  plot = p,
+  width = 10,
+  height = 7,
+  units = "in",
+  dpi = 600
+)
+
+```
+
+```{r}
+
+Climate <- read_xlsx(
+  "~/Projects/Clean/Analysis/Manuscript/PublicationReady/Data/Random_Environment_25x25_25unique_perFam_30sec.xlsx"
+)
+
+# One coordinate per family/population
+Climate <- distinct(Climate, fam, .keep_all = TRUE)
+
+remove_breed <- "NOR"
+
+# Remove breed from Climate
+Climate <- Climate %>%
+  filter(fam != remove_breed) %>%
+  distinct(fam, .keep_all = TRUE)
+
+# IDs remaining in Climate
+keep_ids <- intersect(rownames(fst_full), Climate$fam)
+
+# Subset FST matrix to exactly those populations
+fst_full <- fst_full[keep_ids, keep_ids, drop = FALSE]
+
+
+# ============================================================
+# 1. FST MATRIX
+# ============================================================
+
+#fst_mat <- fst$Fsts
+
+# Make symmetric
+#fst_full <- fst_mat
+fst_full[upper.tri(fst_full)] <- t(fst_full)[upper.tri(fst_full)]
+
+# Diagonal = 0
+diag(fst_full) <- 0
+
+# Clean FST
+fst_full[fst_full < 0] <- 0
+fst_full[fst_full >= 1] <- NA
+
+
+# ============================================================
+# 2. MATCH CLIMATE DATA TO FST POPULATIONS
+# ============================================================
+
+fst_ids <- rownames(fst_full)
+
+# Keep only populations present in FST
+coord_labeled <- Climate %>%
+  filter(fam %in% fst_ids) %>%
+  dplyr::select(fam, PopulationLongitude, PopulationLatitude) %>%
+  distinct(fam, .keep_all = TRUE)
+
+# Check whether any FST populations are missing coordinates
+missing <- setdiff(fst_ids, coord_labeled$fam)
+
+if (length(missing) > 0) {
+  stop(
+    "These FST populations have no coordinates: ",
+    paste(missing, collapse = ", ")
+  )
+}
+
+# Put coordinates in EXACTLY the same order as FST
+coord_labeled <- coord_labeled[
+  match(fst_ids, coord_labeled$fam),
+]
+
+# Verify ordering
+stopifnot(identical(fst_ids, coord_labeled$fam))
+
+
+# ============================================================
+# 3. COORDINATES
+# ============================================================
+
+coord_mat <- as.matrix(
+  coord_labeled[, c(
+    "PopulationLongitude",
+    "PopulationLatitude"
+  )]
+)
+
+colnames(coord_mat)[1] <- "longitude"
+colnames(coord_mat)[2] <- "latitude"
+
+rownames(coord_mat) <- coord_labeled$fam
+
+
+# ============================================================
+# 4. FST DISTANCE
+# ============================================================
+
+fst_transformed <- fst_full / (1 - fst_full)
+
+diag(fst_transformed) <- 0
+
+dist_fst <- as.dist(fst_transformed)
+
+# Explicitly give the dist object the FST population labels
+attr(dist_fst, "Labels") <- fst_ids
+
+
+# ============================================================
+# 5. GEOGRAPHIC DISTANCE
+# ============================================================
+
+dist_coord_mat <- geodist(
+  coord_mat,
+  measure = "geodesic"
+)
+
+# meters → km
+dist_coord_km <- as.dist(dist_coord_mat / 1000)
+
+attr(dist_coord_km, "Labels") <- fst_ids
+
+
+# ============================================================
+# 6. LOG GEOGRAPHIC DISTANCE
+# ============================================================
+
+dist_coord_log <- log(dist_coord_km)
+
+attr(dist_coord_log, "Labels") <- fst_ids
+
+
+# ============================================================
+# 7. CHECK EVERYTHING BEFORE MANTEL
+# ============================================================
+
+cat("FST populations:", attr(dist_fst, "Size"), "\n")
+cat("Coordinate populations:", attr(dist_coord_log, "Size"), "\n")
+
+cat(
+  "Same population order:",
+  identical(
+    attr(dist_fst, "Labels"),
+    attr(dist_coord_log, "Labels")
+  ),
+  "\n"
+)
+
+cat(
+  "Same labels:",
+  paste(attr(dist_fst, "Labels"), collapse = ", ") ==
+    paste(attr(dist_coord_log, "Labels"), collapse = ", "),
+  "\n"
+)
+
+
+# ============================================================
+# 8. MANTEL TEST
+# ============================================================
+
+mantel_res <- mantel.rtest(
+  dist_fst,
+  dist_coord_log,
+  nrepet = 9999
+)
+
+print(mantel_res)
+
+# ============================================================
+# 9. Prepare data for plotting
+# ============================================================
+
+# Extract pairwise values from dist objects
+geo_dist <- as.vector(dist_coord_km)
+gen_dist <- as.vector(dist_fst)
+
+# Convert both dist objects to matrices
+fst_mat_dist <- as.matrix(dist_fst)
+geo_mat_dist <- as.matrix(dist_coord_log)
+
+# Get the upper triangle (each pair only once)
+idx <- upper.tri(fst_mat_dist)
+
+comparison_df <- data.frame(
+  Population1 = rownames(fst_mat_dist)[row(fst_mat_dist)[idx]],
+  Population2 = colnames(fst_mat_dist)[col(fst_mat_dist)[idx]],
+  FST = fst_mat_dist[idx],
+  GeographicDistance_log = geo_mat_dist[idx]
+)
+
+
+# 9. Fit linear model for visualization
+
+
+model <- lm(gen_dist ~ log(geo_dist))
+r2 <- summary(model)$r.squared
+
+
+# 10. Create publication-quality plot
+
+
+p <- ggplot() +
+  geom_point(aes(x = log(geo_dist), y = gen_dist), alpha = 0.6) +
+  geom_smooth(aes(x = log(geo_dist), y = gen_dist),
+              method = "lm", se = TRUE) +
+  annotate("text",
+           x = Inf, y = Inf,
+           label = paste0(
+             "Mantel r = ", round(mantel_res$obs, 3),
+             "\nP = ", mantel_res$pvalue
+           ),
+           hjust = 1.1, vjust = 1.5) +
+  labs(
+    x = "log(Geographic distance, km)",
+    y = "FST / (1 − FST)"
+  ) +
+  theme_bw()
+
+# Display plot
+print(p)
+
+
+# 11. Save high-resolution figure
+
+
+ggsave(
+  filename = "DatasetB_fst_LD_MantelTest_DropNor.jpeg",
+  plot = p,
+  width = 10,
+  height = 7,
+  units = "in",
+  dpi = 600
+)
+
+```
+
+
+
+
+#### Phylogeny Tree Fst
+
+```{r, Tree}
+
+dim(fst$Fst)
+tree1 <- ape::nj(as.dist(fst$Fsts))
+tree1
+
+p <- ggtree(tree1, layout = "circular")+
+  geom_tiplab( size = 5)
+
+
+p
+
+ggsave("Fst_TREE_BranchT.png", plot = p, width = 10, height = 10, dpi = 300)
+
+
+```
