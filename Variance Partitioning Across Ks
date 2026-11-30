@@ -1,0 +1,184 @@
+library(readxl)
+library(dartR)
+library(vegan)
+library(plotly)
+library(writexl)
+library(FactoMineR)
+library(factoextra)
+library(corrplot)
+library(ggrepel)
+library(lfmm)
+library(qvalue)
+library(ggvenn)
+library(LEA)
+library(ggtree)
+library(writexl)
+library(paletteer)
+library(reshape2)
+library(ggplot2)
+library(tibble)
+
+
+## UPLOAD LFMM Imputed as genlight object
+geno_matrix <- as.matrix(read.table("/travail/akroger/DatasetB.lfmm_imputed.lfmm", header = FALSE))
+SNP <- read.delim("/travail/akroger/DatasetB.bim", header = F)
+Fam <- read_fam("/travail/akroger/DatasetB.fam")
+
+# Create genlight object
+genlight_obj <- new("genlight", geno_matrix)
+locNames(genlight_obj) <- SNP$V2
+dim(genlight_obj) #dimensions of data frame ind and snp count
+sum(is.na(genlight_obj)) #amount missing
+gl <- gl.compliance.check(genlight_obj)
+gl <- gl.filter.monomorphs(gl)
+pop(gl) <- Fam$fam
+
+# Load prunned dataset 
+
+DatasetB_LD <- data.table::fread("/travail/akroger/DatasetB_ld_autosome.lfmm_imputed.lfmm")
+SNP_LD <- read.delim("/travail/akroger/DatasetB_ld_autosome.bim", header = F)
+
+# Load environmental data
+Data <- read_excel("/travail/akroger/Individual_Random_Environment_25x25km_30sec_PCA1-5_TestSet.xlsx")
+Data <- Data %>%
+  filter(id %in% Fam$id)
+Data <- Data[match(Fam$id, Data$id), ]
+identical(Fam$id, Data$id)
+
+# Define the range of K to test
+K_range <- 2:25
+
+# Define environmental predictors
+predictors_all <- c("Dim.1","Dim.2","Dim.3","Dim.4")
+
+#"Bio1","Bio2","Bio3","Bio4","Bio5","Bio6","Bio7",
+#"Bio8","Bio9","Bio10","Bio11","Bio12","Bio13","Bio14",
+#"Bio15","Bio16","Bio17","Bio18","Bio19","Elevation"
+
+# Response variable
+response <- "gl"
+
+# Function to create formula for RDA
+make_formula <- function(predictors, response, condition_var) {
+  pred_str <- paste(predictors, collapse = " + ")
+  as.formula(paste(response, "~", pred_str, "+ Condition(", condition_var, ")"))
+}
+
+# Function to create formula for RDA
+make_env_formula <- function(predictors, response) {
+  pred_str <- paste(predictors, collapse = " + ")
+  as.formula(paste(response, "~", pred_str))
+}
+
+# Function to create formula for RDA
+make_pop_formula <- function(response, condition_var) {
+  as.formula(paste(response, "~", condition_var))
+}
+
+# Function to create formula for RDA
+make_Full_formula <- function(predictors, response, condition_var) {
+  pred_str <- paste(predictors, collapse = " + ")
+  as.formula(paste(response, "~", pred_str, "+", condition_var))
+}
+
+# Function to create formula for RDA
+make_Pop_cond_env_formula <- function(predictors, response, condition_var) {
+  pred_str <- paste(predictors, collapse = " + ")
+  as.formula(paste(response, "~", condition_var, "+ Condition(", pred_str, ")"))
+}
+
+# Store results
+results_list <- list()
+
+for (K in K_range) {
+  cat("=== Running for K =", K, "===\n")
+  
+  
+  mod.lfmm2 <- lfmm2(input = DatasetB_LD, env = Data[,c( "Dim.1", 
+                                                         "Dim.2", 
+                                                         "Dim.3", 
+                                                         "Dim.4")], K = K)
+  
+  LF <- as.data.frame(mod.lfmm2@U)
+  LF$id <- Fam$id
+  
+  # Join environmental data with ancestry removing individuals not in datasetB
+  Data_K <- left_join(Data, LF, by = "id")
+  
+  # Define conditional variable (all clusters)
+  condition_var <- paste(paste0("`V", 1:(K), "`"), collapse = "+")
+  
+  # Initialize predictors and storage
+  predictors <- predictors_all
+  removed_vars <- c()
+  run_count <- 0
+  
+  # Build initial formula
+  current_formula <- make_formula(predictors, response, condition_var)
+  
+  rda_model <- rda(current_formula, data = Data_K)
+  vif_vals <- vif.cca(rda_model)
+  adj_env_cond_pop <- RsquareAdj(rda_model)
+  
+  adj_env_only <- rda(make_env_formula(predictors, response), data = Data_K)
+  adj_pop_only <- rda(make_pop_formula(response, condition_var), data = Data_K)
+  adj_pop_cond_env <- rda(make_Pop_cond_env_formula(predictors, response, condition_var), data = Data_K)
+  adj_pop_env <- rda(make_Full_formula(predictors, response, condition_var), data = Data_K)
+  
+  # Store results
+  results_list[[paste0("K", K)]] <- list(
+    formula = current_formula,
+    removed_vars = removed_vars,
+    final_vif = vif_vals,
+    adj_pop_only = adj_pop_only,
+    adj_env_only = adj_env_only,
+    adj_env_cond_pop = adj_env_cond_pop,
+    adj_pop_cond_env = adj_pop_cond_env,
+    adj_pop_env = adj_pop_env
+  )
+  
+  cat("Finished K =", K, "\n\n")
+  
+}
+
+# Example: view results for K=5
+results_list$K2
+
+df_results <- do.call(rbind, lapply(names(results_list), function(k_name) {
+  
+  res <- results_list[[k_name]]
+  
+  K_val <- gsub("K", "", k_name)
+  
+  formula_str <- deparse(res$formula)
+  kept_vars <- gsub(".*~|\\+ Condition.*", "", formula_str)
+  kept_vars <- trimws(kept_vars)
+  
+  removed_vars <- paste(res$removed_vars, collapse = ", ")
+  
+  adj_pop_only <- RsquareAdj(res$adj_pop_only)$adj.r.squared
+  adj_env_only <- RsquareAdj(res$adj_env_only)$adj.r.squared
+  adj_env_cond_pop <- res$adj_env_cond_pop$adj.r.squared
+  adj_pop_cond_env <- RsquareAdj(res$adj_pop_cond_env)$adj.r.squared
+  adj_pop_env <- RsquareAdj(res$adj_pop_env)$adj.r.squared
+  
+  confounding <- adj_env_only - adj_env_cond_pop
+  
+  data.frame(
+    K = as.numeric(K_val),
+    kept_vars = kept_vars,
+    removed_vars = removed_vars,
+    adj_pop_only = adj_pop_only,
+    adj_env_only = adj_env_only,
+    adj_env_cond_pop = adj_env_cond_pop,
+    adj_pop_cond_env = adj_pop_cond_env,
+    adj_pop_env = adj_pop_env,
+    confounding = confounding,
+    stringsAsFactors = FALSE
+  )
+}))
+
+df_results
+
+write.csv(df_results,"VaraincePartitioning.csv")
+
