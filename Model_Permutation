@@ -1,0 +1,473 @@
+library(readxl)
+library(dartR)
+library(ggtree)
+library(vegan)
+library(plotly)
+library(pophelper)
+library(writexl)
+library(FactoMineR)
+library(factoextra)
+library(corrplot)
+library(ggrepel)
+library(lfmm)
+library(qvalue)
+library(ggvenn)
+library(LEA)
+library(genio)
+library(writexl)
+library(paletteer)
+library(reshape2)
+library(ggplot2)
+library(dplyr)
+
+#================
+# Load Dataset B
+
+## UPLOAD LFMM Imputed as genlight object
+# Read the .lfmm genotype matrix
+geno_matrix <- as.matrix(read.table("/travail/akroger/DatasetB.lfmm_imputed.lfmm", header = FALSE))
+
+# Create genlight object
+genlight_obj <- new("genlight", geno_matrix)
+
+SNP <- read.delim("/travail/akroger/DatasetB.bim", header = F)
+
+locNames(genlight_obj) <- SNP$V2
+
+dim(genlight_obj) #dimensions of data frame ind and snp count
+sum(is.na(genlight_obj)) #amount missing
+
+gl <- gl.compliance.check(genlight_obj)
+gl <- gl.filter.monomorphs(gl)
+
+#================
+#Load DatasetB_LD
+#================
+
+DatasetB_LD <- data.table::fread("/travail/akroger/DatasetB_ld_autosome.lfmm_imputed.lfmm")
+
+SNP_LD <- read.delim("/travail/akroger/DatasetB_ld_autosome.bim", header = F)
+
+#================
+# Load Climate Data 
+#================
+
+Data <- read_excel("/travail/akroger/Individual_Random_Environment_25x25km_30sec_PCA1-5_TestSet.xlsx")
+Fam <- read_fam("/travail/akroger/DatasetB.fam")
+
+Data <- Data %>%
+  filter(id %in% Fam$id)
+
+Data <- Data[match(Fam$id, Data$id), ]
+
+Breeds <- Data %>%
+  dplyr::select(fam) %>%
+  distinct(fam, .keep_all = TRUE)
+
+ID <- Data %>%
+  dplyr::select(fam, id)
+
+
+# ============================================================
+# Load Climate Bank (RCS)
+# ============================================================
+
+Climate_Bank <- read_excel("/travail/akroger/Individual_Random_Environment_25km_PCA1_5_30sec_Bank.xlsx")
+
+
+Climate_Bank %>%
+  count(fam) %>%
+  arrange(n)
+
+
+# ============================================================
+# PARAMETERS
+# ============================================================
+
+K_values <- 2:5       # latent factor levels to test
+nperm <- 999
+seed <- 123
+
+
+# ============================================================
+# STORAGE
+# ============================================================
+
+All_results <- list()
+Summary_results <- data.frame()
+
+
+# ============================================================
+# LOOP OVER NUMBER OF LATENT FACTORS
+# ============================================================
+
+for (K in K_values) {
+  
+  cat("\n============================================\n")
+  cat("Running K =", K, "\n")
+  cat("============================================\n")
+  
+  
+  # ----------------------------------------------------------
+  # 1. FIT LFMM2 FOR THIS K
+  # ----------------------------------------------------------
+  
+  cat("Fitting LFMM2...\n")
+  
+  set.seed(seed + K)
+  
+  mod.lfmm2 <- lfmm2(
+    input = DatasetB_LD,
+    env = Data[, c(
+      "Dim.1",
+      "Dim.2",
+      "Dim.3",
+      "Dim.4"
+    )],
+    K = K
+  )
+  
+  
+  # ----------------------------------------------------------
+  # 2. EXTRACT LATENT FACTORS
+  # ----------------------------------------------------------
+  
+  LF <- as.data.frame(mod.lfmm2@U)
+  LF$id <- Fam$id
+  
+  
+  # Give latent factors consistent names
+  latent_names <- paste0("LF", 1:K)
+  names(LF)[1:K] <- latent_names
+  
+  
+  # ----------------------------------------------------------
+  # 3. ADD LATENT FACTORS TO DATA
+  # ----------------------------------------------------------
+  
+  Data_K <- Data %>%
+    dplyr::select(-any_of(latent_names)) %>%
+    left_join(
+      LF,
+      by = "id"
+    )
+  
+  
+  # Check ordering
+  stopifnot(identical(Data_K$id, Fam$id))
+  
+  
+  # ----------------------------------------------------------
+  # 4. BUILD CONDITION() FORMULA
+  # ----------------------------------------------------------
+  
+  condition_formula <- paste(
+    latent_names,
+    collapse = " + "
+  )
+  
+  rda_formula <- as.formula(
+    paste(
+      "gl ~ Dim.1 + Dim.2 + Dim.3 + Dim.4 +",
+      "Condition(", condition_formula, ")"
+    )
+  )
+  
+  
+  # ----------------------------------------------------------
+  # 5. REFERENCE RDA
+  # ----------------------------------------------------------
+  
+  ReferenceRDA <- rda(
+    rda_formula,
+    data = Data_K
+  )
+  
+  
+  ReferenceAdj <- RsquareAdj(
+    ReferenceRDA
+  )$adj.r.squared
+  
+  
+  ReferenceF <- anova(
+    ReferenceRDA,
+    permutations = 0
+  )$F[1]
+  
+  
+  cat(
+    "K =", K,
+    "| Reference adjusted R2 =", ReferenceAdj,
+    "| Reference F =", ReferenceF,
+    "\n"
+  )
+  
+  
+  # ==========================================================
+  # 6. PERMUTATION STORAGE
+  # ==========================================================
+  
+  results_adjR2 <- numeric(nperm)
+  results_F <- numeric(nperm)
+  
+  
+  HighestAdj <- -Inf
+  HighestAdj_data <- NULL
+  
+  
+  # ==========================================================
+  # 7. PERMUTATION LOOP
+  # ==========================================================
+  
+  for (perm in 1:nperm) {
+    
+    if (perm %% 100 == 0) {
+      cat(
+        "K =", K,
+        "| permutation", perm, "/", nperm,
+        "\n"
+      )
+    }
+    
+    set.seed(seed + K * 10000 + perm)
+    
+    
+    # --------------------------------------------------------
+    # RANDOMIZE POPULATION ASSIGNMENT
+    # --------------------------------------------------------
+    
+    Location_random <- Breeds
+    
+    Location_random$random_fam <- sample(
+      Breeds$fam,
+      size = nrow(Breeds),
+      replace = FALSE
+    )
+    
+    
+    # --------------------------------------------------------
+    # JOIN RANDOMIZED POPULATION TO INDIVIDUALS
+    # --------------------------------------------------------
+    
+    ID_random <- ID %>%
+      left_join(
+        Location_random %>%
+          dplyr::select(
+            fam,
+            random_fam
+          ),
+        by = "fam"
+      )
+    
+    
+    # --------------------------------------------------------
+    # RANDOMIZE CLIMATE ROW ASSIGNMENTS
+    # --------------------------------------------------------
+    
+    ID_random <- ID_random %>%
+      group_by(fam) %>%
+      mutate(
+        assignment_number = sample(
+          1:25,
+          n(),
+          replace = FALSE
+        )
+      ) %>%
+      ungroup()
+    
+    
+    # --------------------------------------------------------
+    # NUMBER CLIMATE ROWS
+    # --------------------------------------------------------
+    
+    Climate_Bank_random <- Climate_Bank %>%
+      group_by(fam) %>%
+      mutate(
+        assignment_number = row_number()
+      ) %>%
+      ungroup()
+    
+    
+    # --------------------------------------------------------
+    # JOIN RANDOM CLIMATE
+    # --------------------------------------------------------
+    
+    ID_random <- ID_random %>%
+      left_join(
+        Climate_Bank_random,
+        by = c(
+          "random_fam" = "fam",
+          "assignment_number" = "assignment_number"
+        )
+      )
+    
+    
+    # --------------------------------------------------------
+    # MERGE WITH GENETIC / LATENT FACTOR DATA
+    # --------------------------------------------------------
+    Ind <- Data_K[, c( "fam", "id", latent_names )]
+    
+    Data_random <- Ind %>%
+      left_join(
+        ID_random,
+        by = "id"
+      )
+    
+    
+    Data_random <- Data_random[
+      match(Fam$id, Data_random$id),
+    ]
+    
+    
+    stopifnot(
+      identical(Data_random$id, Fam$id)
+    )
+    
+    
+    # --------------------------------------------------------
+    # RDA
+    # --------------------------------------------------------
+    
+    RDA_perm <- rda(
+      rda_formula,
+      data = Data_random
+    )
+    
+    
+    # --------------------------------------------------------
+    # SAVE F
+    # --------------------------------------------------------
+    
+    results_F[perm] <- anova(
+      RDA_perm,
+      permutations = 0
+    )$F[1]
+    
+    
+    # --------------------------------------------------------
+    # SAVE ADJUSTED R2
+    # --------------------------------------------------------
+    
+    results_adjR2[perm] <- RsquareAdj(
+      RDA_perm
+    )$adj.r.squared
+    
+    
+    # --------------------------------------------------------
+    # KEEP HIGHEST PERMUTATION
+    # --------------------------------------------------------
+    
+    if (
+      results_adjR2[perm] > HighestAdj
+    ) {
+      
+      HighestAdj <- results_adjR2[perm]
+      HighestAdj_data <- Data_random
+      
+    }
+    
+  } # END PERMUTATION LOOP
+  
+  
+  # ==========================================================
+  # 8. PERMUTATION P-VALUE
+  # ==========================================================
+  
+  p_perm <- (
+    1 + sum(
+      results_adjR2 >= ReferenceAdj
+    )
+  ) / (
+    1 + nperm
+  )
+  
+  
+  # ==========================================================
+  # 9. SAVE RESULTS FOR THIS K
+  # ==========================================================
+  
+  All_results[[paste0("K", K)]] <- list(
+    K = K,
+    ReferenceAdj = ReferenceAdj,
+    ReferenceF = ReferenceF,
+    permutation_adjR2 = results_adjR2,
+    permutation_F = results_F,
+    p_value = p_perm,
+    HighestAdj = HighestAdj,
+    HighestAdj_data = HighestAdj_data
+  )
+  
+  
+  # ==========================================================
+  # 10. SUMMARY TABLE
+  # ==========================================================
+  
+  Summary_results <- rbind(
+    Summary_results,
+    data.frame(
+      K = K,
+      ReferenceAdjR2 = ReferenceAdj,
+      ReferenceF = ReferenceF,
+      MeanPermAdjR2 = mean(
+        results_adjR2,
+        na.rm = TRUE
+      ),
+      MaxPermAdjR2 = max(
+        results_adjR2,
+        na.rm = TRUE
+      ),
+      P_value = p_perm
+    )
+  )
+  
+  
+  # ==========================================================
+  # 11. SAVE PER-K RESULTS
+  # ==========================================================
+  
+  write.csv(
+    results_adjR2,
+    paste0(
+      "/travail/akroger/K",
+      K,
+      "_permutation_adjR2.csv"
+    ),
+    row.names = FALSE
+  )
+  
+  
+  write.csv(
+    results_F,
+    paste0(
+      "/travail/akroger/K",
+      K,
+      "_permutation_F.csv"
+    ),
+    row.names = FALSE
+  )
+  
+  
+  cat(
+    "\nFinished K =", K,
+    "| Reference Adj R2 =", ReferenceAdj,
+    "| P =", p_perm,
+    "\n"
+  )
+  
+  
+} # END K LOOP
+
+
+# ============================================================
+# FINAL SUMMARY
+# ============================================================
+
+print(Summary_results)
+
+
+write.csv(
+  Summary_results,
+  "summary_all_K2_5.csv",
+  row.names = FALSE
+)
+
