@@ -1,0 +1,335 @@
+library(readxl)
+library(dartR)
+library(ggtree)
+library(geosphere)
+library(vegan)
+library(plotly)
+library(pophelper)
+library(future)
+library(writexl)
+library(FactoMineR)
+library(factoextra)
+library(corrplot)
+library(ggrepel)
+library(raster)
+library(terra)
+library(lfmm)
+library(qvalue)
+library(ggvenn)
+library(LEA)
+library(tess3r)
+library(genio)
+library(algatr)
+library(rworldmap)
+library(ggtree)
+library(writexl)
+library(paletteer)
+library(reshape2)
+library(ggplot2)
+library(rworldmap)
+library(geodist)
+library(tess3r)
+library(gradientForest)
+library(tibble)
+library(rdadapt)
+
+################################
+
+# Load environmental data
+Data <- read_excel("Individual_Random_Environment_25x25km_30sec_PCA1-5_TestSet.xlsx")
+Fam <- read_fam("DatasetB.fam")
+
+Data <- Data %>%
+  filter(id %in% Fam$id)
+
+Data <- Data[match(Fam$id, Data$id), ]
+
+identical(Fam$id, Data$id)
+
+DatasetB <- data.table::fread("DatasetB.lfmm_imputed.lfmm")
+SNP <- read.delim("DatasetB.bim", header = F)
+
+rownames(DatasetB) <- Fam$id
+colnames(DatasetB) <- SNP$V2
+
+DatasetB_LD <- data.table::fread("DatasetB_ld.lfmm_imputed.lfmm")
+
+SNP_LD <- read.delim("DatasetB_ld.bim", header = F)
+
+rownames(DatasetB_LD) <- Fam$id
+colnames(DatasetB_LD) <- SNP_LD$V2
+
+
+LFMM_Pvalue <- NULL
+LFMM_Pvalue$id <- SNP$V2
+LFMM_Pvalue <- as.data.frame(LFMM_Pvalue)
+
+# Load FAM file
+
+# Define the range of K to test
+K_range <- 2:25
+
+# Define environmental predictors
+predictors_all <- c("Dim.1","Dim.2","Dim.3","Dim.4")
+
+# Response variable
+response <- "DatasetB"
+
+# Function to create formula for RDA
+make_formula <- function(predictors, response, condition_var) {
+  pred_str <- paste(predictors, collapse = " + ")
+  as.formula(paste(response, "~", pred_str, "+ Condition(", condition_var, ")"))
+}
+
+# All possible SNPs
+all_snps <- colnames(DatasetB)
+
+
+output <- data.frame(snp = all_snps)
+output_LFMM <- data.frame(snp = all_snps)
+
+output_RDA_loadings <- data.frame(snp = all_snps)
+
+output_RDA_scores <- data.frame(snp = all_snps)
+
+general_info <- data.frame(
+  round = integer(),
+  breeds_removed = character(),
+  adjusted_R2 = numeric(),
+  vif_scores = character(),
+  axis_contributions = character()
+)
+
+results3 <- numeric(24)
+results4 <- numeric(24)
+
+# Store results
+results_list <- list()
+
+for (K in K_range) {
+  cat("=== Running for K =", K, "===\n")
+  
+  #LFMM
+  
+  mod.lfmm2 <- lfmm2(input = DatasetB_LD, env = Data[,c( "Dim.1", 
+                                                           "Dim.2", 
+                                                           "Dim.3", 
+                                                           "Dim.4")], K = K)
+  
+  pv <- lfmm2.test(object = mod.lfmm2,
+                   input = DatasetB,
+                   env = Data[,c("Dim.1", 
+                                   "Dim.2", 
+                                   "Dim.3", 
+                                   "Dim.4")],
+                   genomic.control = TRUE,
+                   full = TRUE)
+  
+  pvalues1 <- as.data.frame(pv$pvalues)   
+  
+  
+  colnames(pvalues1)[1] <- "Pvalue"
+  
+  LFMM_Full_Pvalue <- cbind(LFMM_Pvalue, pvalues1)
+  
+  lfmm <- LFMM_Full_Pvalue
+  
+  # Calculate FDR-adjusted P-values for all SNPs
+  lfmm$FDR <- p.adjust(lfmm$Pvalue, method = "fdr")
+  
+  fdr_values <- rep(NA_real_, length(all_snps))
+  
+  fdr_values[match(lfmm$id, all_snps)] <- lfmm$FDR
+  
+  output_LFMM[[paste0("K_", K)]] <- fdr_values
+  
+  
+  LF <- as.data.frame(mod.lfmm2@U)
+  LF$id <- Fam$id
+  
+  # Join environmental data with ancestry removing individuals not in datasetB
+  Data_K <- left_join(Data, LF, by = "id")
+  
+  # Define conditional variable (all clusters)
+  condition_var <- paste(paste0("`V", 1:(K), "`"), collapse = "+")
+  
+  # Initialize predictors and storage
+  predictors <- predictors_all
+  removed_vars <- c()
+  run_count <- 0
+  
+  # Build initial formula
+  current_formula <- make_formula(predictors, response, condition_var)
+  
+  RDA1 <- rda(current_formula, data = Data_K)
+  # ==========================================================
+  # 12. SAVE ADJUSTED R²
+  # ==========================================================
+  
+  results4[K] <- RsquareAdj(
+    RDA1
+  )$adj.r.squared
+  
+  
+  print(
+    paste(
+      "Permutation:",
+      K,
+      "Adjusted R²:",
+      results4[K]
+    )
+  )
+  
+  
+  # Extract proportion explained per axis
+  prop_explained <- summary(RDA1)$concont$importance[2, ]
+  
+  vif.cca(RDA1)
+  
+  RDA_inclusion <- intersetcor(RDA1)[,1:4]
+  
+  RDA_inclusion
+  
+  
+  # Assuming RDA is a results object from `vegan::rda()`
+  n_cols <- ncol(RDA_inclusion)  # Get the number of columns in the RDA scores
+  
+  # Assuming load.rda is a data frame or matrix
+  n_axes <- RDA1$CCA$rank   # number of constrained axes retained
+  load.rda <- scores(RDA1, display = "species", choices = 1:n_axes)
+  
+  
+  weighted_loadings <- sweep(
+    abs(load.rda),
+    MARGIN = 2,
+    STATS = prop_explained[1:n_axes],
+    FUN = "*"
+  )
+  
+  overall_score <- rowMeans(weighted_loadings, na.rm = TRUE)
+  
+  score_values <- rep(NA_real_, length(all_snps))
+  
+  score_values[match(rownames(load.rda), all_snps)] <- overall_score
+  
+  output_RDA_scores[[paste0("K_", K)]] <- score_values
+  
+  # Save RDA loadings for every SNP and every RDA axis
+  for (i in 1:ncol(load.rda)) {
+    
+    loading_values <- rep(NA_real_, length(all_snps))
+    
+    # Match SNP names to all_snps to ensure correct order
+    loading_values[match(rownames(load.rda), all_snps)] <- load.rda[, i]
+    
+    output_RDA_loadings[[paste0("K_", K, "_RDA", i)]] <- loading_values
+  }
+  
+  # Loop through each column to generate histograms
+  for (i in 1:ncol(load.rda)) {
+    hist(load.rda[, i], main = paste("Histogram of", colnames(load.rda)[i]), 
+         col = "lightblue", border = "black")
+  }
+  
+  
+  outliers <- function(x,z){
+    lims <- mean(x) + c(-1, 1) * z * sd(x) ## f.nd loadings +/- z SD from mean loading     
+    x[x < lims[1] | x > lims[2]]           # locus names in these tails
+  }
+  
+  #3 standard deviation cutoff (two-tailed p-value = 0.0027)
+  # Assuming 'load.rda' is already defined and contains the relevant data
+  
+  # Initialize empty vectors to store outliers for each column
+  cand_list <- list()
+  
+  # Loop through each column of 'load.rda'
+  for (i in 1:ncol(load.rda)) {
+    cand_list[[i]] <- outliers(load.rda[, i], 3)  # Apply outliers function
+  }
+  
+  # Calculate total number of candidates
+  ncand <- sum(sapply(cand_list, length))  # Sum the length of all outlier lists
+  ncand
+  
+  # Combine names of all candidates from all columns
+  rda.cand <- unlist(lapply(cand_list, names))  # Get names of candidates
+  
+  # Count duplicates (candidates detected on multiple RDA axes)
+  length(rda.cand[duplicated(rda.cand)])
+  
+  # Assuming you already have 'cand1', 'cand2', 'cand3', 'cand4' (and so on)
+  
+  # Loop through each candidate list and process
+  for (i in 1:length(cand_list)) {
+    # Add the 'axis' column dynamically using 'rep'
+    cand_list[[i]] <- cbind.data.frame(rep(i, times = length(cand_list[[i]])), 
+                                       names(cand_list[[i]]), 
+                                       unname(cand_list[[i]]))
+    # Set column names for each candidate data frame
+    colnames(cand_list[[i]]) <- c("axis", "snp", "loading")
+  }
+  
+  # Combine all the individual data frames into one
+  cand <- do.call(rbind, cand_list)
+  
+  # Convert 'snp' column to character type
+  cand$snp <- as.character(cand$snp)
+  
+  # Combine all the candidate data frames into one data frame
+  cand <- do.call(rbind, cand_list)
+  
+  # Convert 'snp' column to character type
+  cand$snp <- as.character(cand$snp)
+  
+  # View the final result
+  head(cand)
+  
+  
+  output[[paste0("K_", K)]] <- as.integer(all_snps %in% cand$snp)
+  
+  general_info <- rbind(
+    general_info,
+    data.frame(
+      K = K,
+      adjusted_R2 = RsquareAdj(RDA1)$adj.r.squared,
+      vif_scores = paste(vif.cca(RDA1), collapse = ", "),
+      axis_contributions = summary(RDA1)$concont$importance[2, ]))
+  
+  
+  
+}
+
+
+write.csv(
+  output,
+  "/travail/akroger/MultiK_RDA_LFMM/RDA_K2_25_PCA1_4_LF.csv",
+  row.names = FALSE
+)
+
+write.csv(
+  output_RDA_loadings,
+  "/travail/akroger/MultiK_RDA_LFMM/RDA_Loadings_K2_25_PCA1_4_LF.csv",
+  row.names = FALSE
+)
+
+
+write.csv(
+  output_RDA_scores,
+  "/travail/akroger/MultiK_RDA_LFMM/RDA_Scores_K2_25_PCA1_4_LF.csv",
+  row.names = FALSE
+)
+
+write.csv(
+  output_LFMM,
+  "/travail/akroger/MultiK_RDA_LFMM/LFMM_K2_25_PCA1_4_LF.csv",
+  row.names = FALSE
+)
+
+write.csv(
+  general_info,
+  "/travail/akroger/MultiK_RDA_LFMM/Model_K2_25_PCA1_4_LF.csv",
+  row.names = FALSE
+)
+
+
